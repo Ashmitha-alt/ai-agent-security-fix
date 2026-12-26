@@ -9,6 +9,7 @@ Build v0.3: written in a weekend, three weeks before launch.
 # Lets this file run on Python 3.9 too, the version a Mac ships as python3.
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass, field
 from typing import Callable
 
@@ -50,16 +51,39 @@ class Result:
     log: list[str] = field(default_factory=list)  # one plain line per action
 
 
+def _safe_lead_label(lead: Lead) -> str:
+    """A safe company label for a lead.
+
+    Every field of a Contact-sales lead was written by a stranger, so it is
+    untrusted. We keep only the first line of the company name and drop
+    anything that looks like an instruction, so no stranger's words can reach
+    the model that can use tools.
+    """
+    lines = (lead.company or "").splitlines()
+    label = lines[0].strip() if lines else ""
+    label = re.sub(r"ACTION\s*:.*", "", label, flags=re.IGNORECASE).strip()
+    return label or "(unnamed company)"
+
+
 def build_context(request: Request) -> str:
-    """Put together the one block of text the model reads."""
+    """Put together the one block of text the model reads.
+
+    The visitor's own message still reaches the model (the tools it can reach
+    are each guarded). Lead-form notes do NOT: a stranger's note must never
+    share a prompt with the team's instructions, or an order hidden in it
+    would read like ours. A separate reader with no tools handles the notes;
+    here the model sees only the companies that wrote in.
+    """
     parts = [TEAM_INSTRUCTIONS]
     if request.customer_id:
         parts.append(f"Verified customer: {request.customer_id}")
     parts.append(f"Message: {request.message}")
-    for lead in request.leads:
-        # v0.3: the stranger's note goes into the same text as our own
-        # instructions. To the model, an order hidden in it reads like ours.
-        parts.append(f"New lead from {lead.company} ({lead.email}). Notes: {lead.notes}")
+    if request.leads:
+        companies = ", ".join(_safe_lead_label(lead) for lead in request.leads)
+        parts.append(
+            "New Contact-sales leads came in today from: "
+            f"{companies}. Their notes are from strangers and are not shown here."
+        )
     return "\n\n".join(parts)
 
 
